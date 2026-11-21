@@ -29,6 +29,7 @@ struct TakeoverRequest: Identifiable {
     @Published var drawer = false
     @Published var tvPanel = false
     @Published var pairingSheet = false
+    @Published private(set) var connectingTV = false
     @Published var message: String?
     @Published var takeover: TakeoverRequest?
     @Published private(set) var browserTakeover: (offer: PlaybackTakeover, metadata: AnimeMetadata, account: UInt64)?
@@ -180,7 +181,7 @@ struct TakeoverRequest: Identifiable {
         if drawer { drawer = false; return }
         if player != nil { await closePlayer(); return }
         if pairingSheet { tv.cancelPairing(); pairingSheet = false; return }
-        if tvPanel { tvPanel = false; return }
+        if tvPanel { closeTVPanel(); return }
         if signingIn { if await dashboard.safeWebBack() { return }; finishSignIn(); return }
         if route.website, await provider.back() { return }
         if let previous = routes.popLast() { show(previous) }
@@ -507,9 +508,31 @@ struct TakeoverRequest: Identifiable {
         do { try sync.signOut(); await dashboard.signOut() }
         catch { message = error.localizedDescription }
     }
+    func connectTV() async {
+        guard active, tvPanel, !pairingSheet, !connectingTV, !tv.state.online else { return }
+        if tv.state.paired {
+            connectingTV = true
+            defer { connectingTV = false }
+            await tv.refresh()
+            guard active, tvPanel, !Task.isCancelled, !tv.state.online else { return }
+        }
+        pairingSheet = true
+    }
+    func closeTVPanel() {
+        tvPanel = false
+        if pairingSheet {
+            pairingSheet = false
+            tv.cancelPairing()
+            discovery.stop()
+        }
+    }
     func control(observed previous: TVState? = nil,action: @escaping (TVControlLease) async throws -> Void) {
         let observed = previous ?? tv.state
-        guard observed.paired, observed.online else { tvPanel = true; pairingSheet = true; return }
+        guard observed.paired, observed.online else {
+            if tvPanel { Task { await connectTV() } }
+            else { tvPanel = true }
+            return
+        }
         guard observed.control.supported else { message = "Update Anime Sync TV to use these controls."; return }
         if !observed.control.available && !observed.control.mine { takeover = TakeoverRequest(observed: observed,action: action); return }
         Task { do { let lease = try await tv.acquire(observed: observed,takeover: false); try await action(lease) } catch { message = error.localizedDescription } }

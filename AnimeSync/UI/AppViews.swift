@@ -45,7 +45,7 @@ struct AppRoot: View {
                 backSwipe(value,pageWidth: geometry.size.width,windowOrigin: geometry.frame(in: .global).origin)
             })
         }
-        .sheet(isPresented: Binding(get: { model.tvPanel && model.player == nil },set: { model.tvPanel = $0 })) { TVPanel(model: model) }
+        .sheet(isPresented: Binding(get: { model.tvPanel && model.player == nil },set: { model.tvPanel = $0 }),onDismiss: model.closeTVPanel) { TVPanel(model: model) }
         .sheet(isPresented: Binding(get: { model.pairingSheet && !model.tvPanel },set: { model.pairingSheet = $0 }),onDismiss: { model.tv.cancelPairing(); model.discovery.stop() }) { PairingScreen(model: model) }
         .fullScreenCover(item: $model.player,onDismiss: { Task { await model.playerCoverDismissed() } },content: playerView)
         .modifier(TakeoverAlert(model: model,enabled: !model.tvPanel && model.player == nil))
@@ -117,7 +117,7 @@ struct AppRoot: View {
     }
     private func playerView(_ player: NativePlaybackModel) -> some View {
         NativePlayerScreen(model: player,onTV: { model.playOnTV() },tvPanelPresented: model.tvPanel)
-            .sheet(isPresented: $model.tvPanel) { TVPanel(model: model) }
+            .sheet(isPresented: $model.tvPanel,onDismiss: model.closeTVPanel) { TVPanel(model: model) }
             .modifier(TakeoverAlert(model: model,enabled: !model.tvPanel))
             .overlay(alignment: .bottom) { AppNotice(model: model) }
     }

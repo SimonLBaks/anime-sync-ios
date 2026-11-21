@@ -58,9 +58,10 @@ import UIKit
         response.forEach { last[$0.key] = $0.value }
     }
     private func request(host: String, token: String, path: String, body: JSONObject?) async throws -> (HTTPReply, JSONObject) {
-        guard ["/status", "/pair", "/command"].contains(path) else { throw CoreError.invalidResponse }
+        guard ["/status", "/pair", "/pair/request", "/command"].contains(path) else { throw CoreError.invalidResponse }
         let base = try TVAddress.base(host)
-        var request = URLRequest(url: base.appendingPathComponent(String(path.dropFirst())))
+        let url = path.split(separator: "/").reduce(base) { $0.appendingPathComponent(String($1)) }
+        var request = URLRequest(url: url)
         request.httpMethod = body == nil ? "GET" : "POST"
         request.timeoutInterval = body?["command"]?.string == "handoff" ? 9 : 3
         request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
@@ -117,18 +118,59 @@ import UIKit
         pairing = true
         defer { if ticket == pairingSequence { pairing = false } }
         try await queue.run { [self] in
-            guard ticket == pairingSequence else { throw CancellationError() }
+            try checkPairing(ticket)
             let existing = checked == host ? token : ""
             let (reply, data) = try await request(host: checked, token: existing, path: "/pair", body: ["pin": .string(pin), "name": .string(deviceName)])
-            try Task.checkCancellation(); guard ticket == pairingSequence else { throw CancellationError() }
+            try checkPairing(ticket)
             guard (200..<300).contains(reply.status) else { throw CoreError.message(data["error"]?.string ?? "Pairing failed") }
-            guard let next = data["token"]?.string, Self.validToken(next) else { throw CoreError.invalidResponse }
-            let (statusReply, status) = try await request(host: checked, token: next, path: "/status", body: nil)
-            try Task.checkCancellation(); guard ticket == pairingSequence else { throw CancellationError() }
-            guard statusReply.status == 200 else { throw CoreError.message(status["error"]?.string ?? "TV unavailable") }
-            try secrets.write(JSONEncoder().encode(PairRecord(host: checked, token: next)), for: "tv.pairing")
-            host = checked; token = next; connectionEpoch &+= 1; last = status; publish(online: true, message: "Connected to TV")
+            try await finishPairing(host: checked, data: data, ticket: ticket)
         }
+    }
+    /// Returns false when the TV needs the six-digit code used by older receivers.
+    func beginDiscoveredPairing(address: String) async throws -> Bool {
+        cancelPairing(); let ticket = pairingSequence
+        let checked = try TVAddress.host(address)
+        let body: JSONObject = ["request_id": .string(UUID().uuidString.lowercased()), "name": .string(deviceName)]
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(47))
+        var pending = false
+        pairing = true
+        defer { if ticket == pairingSequence { pairing = false } }
+        while clock.now < deadline {
+            try checkPairing(ticket)
+            let (reply, data) = try await request(host: checked, token: "", path: "/pair/request", body: body)
+            try checkPairing(ticket)
+            guard reply.status == 200 else {
+                if !pending { return false }
+                throw CoreError.message("Could not finish connecting to the TV. Try again.")
+            }
+            switch data["status"]?.string {
+            case "approved":
+                try await queue.run { [self] in try await finishPairing(host: checked, data: data, ticket: ticket) }
+                return true
+            case "pending":
+                pending = true
+                try await clock.sleep(for: .milliseconds(800))
+            case "denied": throw CoreError.message("The TV declined the connection.")
+            case "busy": throw CoreError.message("Another connection request is waiting on the TV. Try again shortly.")
+            case "expired": throw CoreError.message("The connection request expired. Try again.")
+            default: throw CoreError.invalidResponse
+            }
+        }
+        throw CoreError.message("The connection request expired. Try again.")
+    }
+    private func checkPairing(_ ticket: UInt64) throws {
+        try Task.checkCancellation()
+        guard ticket == pairingSequence else { throw CancellationError() }
+    }
+    private func finishPairing(host address: String, data: JSONObject, ticket: UInt64) async throws {
+        try checkPairing(ticket)
+        guard let next = data["token"]?.string, Self.validToken(next) else { throw CoreError.invalidResponse }
+        let (statusReply, status) = try await request(host: address, token: next, path: "/status", body: nil)
+        try checkPairing(ticket)
+        guard statusReply.status == 200 else { throw CoreError.message(status["error"]?.string ?? "TV unavailable") }
+        try secrets.write(JSONEncoder().encode(PairRecord(host: address, token: next)), for: "tv.pairing")
+        host = address; token = next; connectionEpoch &+= 1; last = status; publish(online: true, message: "Connected to TV")
     }
     func cancelPairing() { pairingSequence &+= 1; pairing = false }
     func observation(_ observed: TVState) throws -> TVControlLease {

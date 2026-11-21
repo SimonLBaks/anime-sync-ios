@@ -102,6 +102,66 @@ private final class FixturePreferences {
         XCTAssertTrue(client.state.paired); XCTAssertTrue(client.state.control.available); XCTAssertFalse(client.state.control.mine)
         XCTAssertEqual(http.requests.filter { $0.url?.path == "/command" }.count, 0)
     }
+    func testDiscoveredTVPairsAfterApprovalAndReconnectsWithoutAnotherRequest() async throws {
+        let http = FakeHTTP(), secrets = MemorySecrets()
+        var requests: [JSONObject] = []
+        http.respond = { request in
+            XCTAssertEqual(request.url?.host, "10.0.0.21")
+            if request.url?.path == "/pair/request" {
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                let invitation = try self.body(request)
+                XCTAssertEqual(invitation["name"]?.string, "Fixture iPhone")
+                let requestID = try XCTUnwrap(invitation["request_id"]?.string)
+                XCTAssertNotNil(UUID(uuidString: requestID))
+                requests.append(invitation)
+                if requests.count == 1 { return try self.reply(["status": .string("pending")]) }
+                return try self.reply(["status": .string("approved"), "token": .string(self.tvToken)])
+            }
+            XCTAssertEqual(request.url?.path, "/status")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer " + self.tvToken)
+            return try self.reply(self.tvState())
+        }
+        let client = TVClient(transport: http, secrets: secrets, deviceName: "Fixture iPhone")
+        let connected = try await client.beginDiscoveredPairing(address: "10.0.0.21")
+        XCTAssertTrue(connected); XCTAssertTrue(client.state.online); XCTAssertFalse(client.state.control.mine)
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(requests.first, requests.last)
+        let reopened = TVClient(transport: http, secrets: secrets)
+        await reopened.refresh()
+        XCTAssertTrue(reopened.state.online); XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(http.requests.map { $0.url?.path }, ["/pair/request", "/pair/request", "/status", "/status"])
+    }
+    func testLegacyDiscoveredTVDemandsCodeWithoutSharingSavedCredentials() async throws {
+        let http = FakeHTTP()
+        let client = try existingTV(http)
+        http.respond = { request in
+            XCTAssertEqual(request.url?.path, "/pair/request")
+            XCTAssertEqual(request.url?.host, "10.0.0.21")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            return try self.reply(["error": .string("Pair with the TV first")],status: 401)
+        }
+        let connected = try await client.beginDiscoveredPairing(address: "10.0.0.21")
+        XCTAssertFalse(connected)
+        XCTAssertTrue(client.state.paired); XCTAssertEqual(client.state.host, "10.0.0.20")
+        XCTAssertEqual(http.requests.count, 1)
+    }
+    func testCanceledDiscoveredApprovalDoesNotPersistCredentials() async throws {
+        let http = FakeHTTP(), secrets = MemorySecrets()
+        let approval = Gate(expectation(description: "TV approval request sent"))
+        http.respond = { request in
+            XCTAssertEqual(request.url?.path, "/pair/request")
+            await approval.wait()
+            return try self.reply(["status": .string("approved"), "token": .string(self.tvToken)])
+        }
+        let client = TVClient(transport: http, secrets: secrets)
+        let pairing = Task { try await client.beginDiscoveredPairing(address: "10.0.0.21") }
+        await fulfillment(of: [approval.started],timeout: 2)
+        client.cancelPairing(); approval.open()
+        do { _ = try await pairing.value; XCTFail("Canceled approval committed") } catch is CancellationError {}
+        XCTAssertFalse(client.state.paired); XCTAssertTrue(secrets.values.isEmpty)
+        XCTAssertEqual(http.requests.count, 1)
+    }
     func testCanceledPairResponseCannotPersistOrFetchStatus() async throws {
         let http = FakeHTTP(), secrets = MemorySecrets(), gate = Gate(expectation(description: "pair reached transport"))
         http.respond = { request in XCTAssertEqual(request.url?.path, "/pair"); await gate.wait(); return try self.reply(["token": .string(self.tvToken)]) }

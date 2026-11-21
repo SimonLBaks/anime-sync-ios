@@ -139,8 +139,7 @@ final class QAAcceptanceTests: XCTestCase {
     }
 
     @MainActor private func openConnect(_ app: XCUIApplication,fromTVPanel: Bool = false) {
-        if !fromTVPanel { openTV(app) }
-        element(app, "tv.connect").tap()
+        element(app, fromTVPanel ? "tv.connect" : "tv.pill").tap()
         XCTAssertTrue(element(app, "tv.pair.address").waitForExistence(timeout: 4))
         XCTAssertTrue(element(app, "tv.pair.pin").exists)
     }
@@ -490,18 +489,20 @@ final class QAAcceptanceTests: XCTestCase {
             XCTAssertEqual(result,.completed,"Expected \(number) receiver mutations; actual counter label \(count.label)")
         }
         element(app, "tv.playpause").tap(); expectCount(1)
-        element(app, "tv.seek").adjust(toNormalizedSliderPosition: 0.6); expectCount(2)
+        element(app, "tv.forward80").tap(); expectCount(2)
+        XCTAssertTrue(app.staticTexts["4:40"].firstMatch.waitForExistence(timeout: 4))
+        element(app, "tv.seek").adjust(toNormalizedSliderPosition: 0.6); expectCount(3)
         element(app, "tv.episodes").tap()
         let number = element(app, "tv.episode.number")
         XCTAssertTrue(number.waitForExistence(timeout: 4))
         XCTAssertEqual(number.value as? String,"7", "Integer episode offers the next number for explicit confirmation")
-        element(app, "tv.episode.submit").tap(); expectCount(3)
+        element(app, "tv.episode.submit").tap(); expectCount(4)
         let scroll = element(app, "tv.content"), remote = element(app, "tv.remote.expand")
         expose(remote,in: scroll); remote.tap()
         let back = app.buttons["TV Back"].firstMatch
-        expose(back,in: scroll); back.tap(); expectCount(4)
+        expose(back,in: scroll); back.tap(); expectCount(5)
         let home = app.buttons["TV Home"].firstMatch
-        expose(home,in: scroll); home.tap(); expectCount(5)
+        expose(home,in: scroll); home.tap(); expectCount(6)
         element(app, "tv.close").tap()
         XCTAssertTrue(element(app, "screen.home").exists)
     }

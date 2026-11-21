@@ -8,6 +8,7 @@ import re
 LIVE = 'testLiveMiruroCatalogueHeroAndSearchExtraction'
 FOCUSED_UNIT_CLASSES = {
     'caption-style': ('NativePlaybackTests',),
+    'tv-connect': ('ProtocolTests',),
     'home-library': ('AppModelTests', 'ProtocolTests'),
     'library-resume': ('AppModelTests',),
     'connection-recovery': ('AppModelTests', 'NativePlaybackTests', 'NetworkRoutingTests', 'ProviderTests', 'ProtocolTests'),
@@ -60,6 +61,9 @@ def focused_unit_scope(root, focus, all_ui):
     classes = FOCUSED_UNIT_CLASSES[focus]
     ui = {
         'caption-style': ['testSubtitleAppearanceInPortraitAndLandscape'],
+        'tv-connect': ['testViewerCancelThenExplicitControlOnlyTakeover',
+                       'testOwnedTVTransportEpisodeAndRemoteNavigation',
+                       'testUnpairedConnectionValidationCancelAndReopen'],
         'home-library': ['testHomeContinueBelowHeroThreePostersAndSeparateHistoryTen'],
         'episode-synopsis': ['testEpisodeSynopsisScrollsInPortraitAndLandscape'],
         'search-suggestions': ['testLiveSearchSuggestionsAndViewAll'],

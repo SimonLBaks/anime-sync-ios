@@ -1,5 +1,5 @@
 {
-  "version": "0.1.38",
-  "build": 40,
-  "reason": "Preserve a quick press of Play in the iPhone website player while its previous pause position saves."
+  "version": "0.1.39",
+  "build": 41,
+  "reason": "Connect to a home-network TV from the Connect button and add the +80s remote shortcut."
 }
