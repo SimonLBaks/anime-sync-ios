@@ -1,5 +1,5 @@
 {
   "version": "0.1.40",
   "build": 42,
-  "reason": "Keep the library\u2019s next episode on Home, retry transient progress reads, and restore the left-to-right Back gesture."
+  "reason": "Keep the library\u2019s next episode on Home, retry transient progress reads, and restore the left-to-right Back gesture. Rerun the corrected simulator checks for this release."
 }
