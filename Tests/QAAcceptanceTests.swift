@@ -5,9 +5,9 @@ import UIKit
 /// Runs only the full app's Debug fixture mode. No real account or TV receiver.
 /// Protocol races belong to ProtocolTests; these assert native controls/transitions.
 final class QAAcceptanceTests: XCTestCase {
-    @MainActor private func launch(_ flags: String...) -> XCUIApplication {
+    @MainActor private func launch(_ flags: String..., orientation: UIDeviceOrientation = .portrait) -> XCUIApplication {
         continueAfterFailure = false
-        XCUIDevice.shared.orientation = .portrait
+        if XCUIDevice.shared.orientation != orientation { XCUIDevice.shared.orientation = orientation }
         let app = XCUIApplication()
         app.launchArguments = ["--qa-fixture"] + flags
         app.launch()
@@ -379,14 +379,25 @@ final class QAAcceptanceTests: XCTestCase {
     }
 
     @MainActor func testPreviousPageEdgeBackUnwindsVisitedSections() {
-        let app = launch()
         defer { XCUIDevice.shared.orientation = .portrait }
         for orientation in [UIDeviceOrientation.portrait,.landscapeLeft] {
-            XCUIDevice.shared.orientation = orientation
-            let oriented = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in
-                (app.frame.width > app.frame.height) == orientation.isLandscape
-            },object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [oriented],timeout: 6),.completed)
+            func layoutReady(_ app: XCUIApplication) -> Bool {
+                let logo = element(app,"nav.toggle")
+                let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in
+                    let viewport = app.frame, button = logo.frame
+                    return (viewport.width > viewport.height) == orientation.isLandscape
+                        && button.width >= 40 && button.height >= 40 && viewport.contains(button)
+                },object: nil)
+                return XCTWaiter.wait(for: [ready],timeout: 6) == .completed
+            }
+            var app = launch(orientation: orientation)
+            if !layoutReady(app) {
+                // A stale simulator accessibility frame can shrink the 48-point
+                // menu target to 16 points. Reopen the app before sending gestures.
+                app.terminate()
+                app = launch(orientation: orientation)
+                XCTAssertTrue(layoutReady(app),"The menu and page must settle in \(orientation) before swiping")
+            }
             select(app, "trending")
             select(app, "discover")
             let discover = element(app,"screen.discover")

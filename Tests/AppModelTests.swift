@@ -221,21 +221,23 @@ import Foundation
 
     func testRetryRefreshesLibraryAfterConnectionRecovers() async throws {
         let http = AppModelHTTP()
-        var restored = false
-        let model = try make(http) { restored = true }
+        var restoreAttempts = 0
+        let model = try make(http) { restoreAttempts += 1 }
         http.respond = { _ in try self.reply(self.history("6")) }
         _ = await model.sync.refreshHistory()
         model.navigate("Anime Sync")
         http.respond = { request in
-            guard restored else { throw URLError(.networkConnectionLost) }
+            guard restoreAttempts >= 2 else { throw URLError(.networkConnectionLost) }
             return try self.reply(self.isHead(request) ? self.head() : self.history())
         }
         await model.openLibraryCard(try card())
+        XCTAssertEqual(restoreAttempts,1,"The card retries once before leaving the cached Library available")
         XCTAssertNotNil(model.message)
         XCTAssertEqual(model.sync.history.continuing.first?.episode,"6")
 
         await model.retryConnection()
 
+        XCTAssertEqual(restoreAttempts,2)
         XCTAssertEqual(model.sync.history.continuing.first?.episode,"8")
         XCTAssertNil(model.message)
         XCTAssertEqual(model.route.section,"Anime Sync")
