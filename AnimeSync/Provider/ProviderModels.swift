@@ -228,6 +228,12 @@ struct SyncLibraryCard: Identifiable, Equatable {
     private static func episodeText(_ value: JSONValue?) -> String {
         String((value?.string ?? value?.integer.map { String($0) } ?? "").prefix(80))
     }
+    var miruroAnimeID: String? {
+        let key = id.split(separator: ":",omittingEmptySubsequences: false)
+        guard key.count == 2, key[0] == "miruro",
+              AppWebPolicy.identity(animeID: String(key[1]),episode: "1"), let id = Int64(key[1]) else { return nil }
+        return String(id)
+    }
     var newEpisode: EpisodeProgressKey? {
         let key = id.split(separator: ":", omittingEmptySubsequences: false)
         guard hasNew, key.count == 2 else { return nil }

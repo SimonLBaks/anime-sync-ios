@@ -181,14 +181,14 @@ import CoreMedia
         }
     }
 
-    func testPlayerBackSwipeRequiresEnoughLeftwardHorizontalMovement() {
+    func testPlayerBackSwipeRequiresEnoughRightwardHorizontalMovement() {
         let coordinator = NativePlayerController.Coordinator.self
-        XCTAssertTrue(coordinator.isBackSwipe(CGPoint(x: -120,y: 20),minimum: 0,horizontalRatio: 1.5))
-        XCTAssertFalse(coordinator.isBackSwipe(CGPoint(x: 120,y: 20),minimum: 0,horizontalRatio: 1.5))
-        XCTAssertTrue(coordinator.isBackSwipe(CGPoint(x: -120,y: 20),minimum: 96,horizontalRatio: 2))
-        XCTAssertFalse(coordinator.isBackSwipe(CGPoint(x: 120,y: 20),minimum: 96,horizontalRatio: 2))
-        XCTAssertFalse(coordinator.isBackSwipe(CGPoint(x: -90,y: 0),minimum: 96,horizontalRatio: 2))
-        XCTAssertFalse(coordinator.isBackSwipe(CGPoint(x: -120,y: 80),minimum: 96,horizontalRatio: 2))
+        XCTAssertTrue(coordinator.isBackSwipe(CGPoint(x: 120,y: 20),minimum: 0,horizontalRatio: 1.5))
+        XCTAssertFalse(coordinator.isBackSwipe(CGPoint(x: -120,y: 20),minimum: 0,horizontalRatio: 1.5))
+        XCTAssertTrue(coordinator.isBackSwipe(CGPoint(x: 120,y: 20),minimum: 96,horizontalRatio: 2))
+        XCTAssertFalse(coordinator.isBackSwipe(CGPoint(x: -120,y: 20),minimum: 96,horizontalRatio: 2))
+        XCTAssertFalse(coordinator.isBackSwipe(CGPoint(x: 90,y: 0),minimum: 96,horizontalRatio: 2))
+        XCTAssertFalse(coordinator.isBackSwipe(CGPoint(x: 120,y: 80),minimum: 96,horizontalRatio: 2))
     }
 
     func testCaptionLayoutUsesVideoBoundsWithoutPillarStripsAndAvoidsVisibleTransport() {

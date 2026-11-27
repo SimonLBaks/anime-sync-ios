@@ -1,5 +1,5 @@
 {
-  "version": "0.1.39",
-  "build": 41,
-  "reason": "Connect to a home-network TV from the Connect button and add the +80s remote shortcut."
+  "version": "0.1.40",
+  "build": 42,
+  "reason": "Keep the library\u2019s next episode on Home, retry transient progress reads, and restore the left-to-right Back gesture."
 }

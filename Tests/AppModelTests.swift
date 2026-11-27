@@ -144,7 +144,27 @@ import Foundation
         XCTAssertEqual(model.provider.currentURL,target)
         XCTAssertTrue(model.provider.seasons.isEmpty)
         XCTAssertNil(model.player)
+
+        let canonicalSecond = try XCTUnwrap(URL(string: target.absoluteString + "&audio=sub"))
+        let firstEpisode = try XCTUnwrap(URL(string: "https://miruro.cx/watch/first/title?ep=1"))
+        model.provider.receiveFixture(["type": .string("route"),"url": .string(canonicalSecond.absoluteString)])
+        let secondPageSeasons: [JSONValue] = [
+            .object(["label": .string("Season 1: The Title"),"url": .string(firstEpisode.absoluteString)]),
+            .object(["label": .string("Season 2: The Title Season 2"),"url": .string(target.absoluteString)])
+        ]
+        model.provider.receiveFixture(["type": .string("seasons"),"page": .string(current.absoluteString),
+                                       "seasons": .array(secondPageSeasons)])
+        XCTAssertTrue(model.provider.seasons.isEmpty,"A previous document cannot publish season cards")
+        model.provider.receiveFixture(["type": .string("seasons"),"seasons": .array(secondPageSeasons)])
+        XCTAssertEqual(model.provider.seasons.map(\.selected),[false,true])
+        model.selectSeason(id: "first")
+        XCTAssertEqual(model.route.url,firstEpisode)
+        XCTAssertEqual(model.provider.currentURL,firstEpisode)
+        XCTAssertNil(model.player)
         XCTAssertTrue(http.requests.isEmpty,"Browsing seasons must not claim or write playback")
+        await model.back()
+        XCTAssertEqual(model.route.url,canonicalSecond)
+        XCTAssertEqual(model.provider.currentURL,canonicalSecond)
         await model.back()
         XCTAssertEqual(model.route.url,current)
         XCTAssertEqual(model.provider.currentURL,current)
@@ -260,6 +280,70 @@ import Foundation
         XCTAssertEqual(model.route.section,"Episode")
         XCTAssertEqual(model.route.url?.fragment,"anime-sync-id=21&anime-sync-ep=8")
         XCTAssertEqual(http.requests.filter(isHead).count,1)
+        XCTAssertTrue(http.requests.allSatisfy { $0.httpMethod == "GET" })
+    }
+
+    func testHomeOffersTheLibraryNextEpisodeAfterCompletingThePreviousOne() async throws {
+        let http = AppModelHTTP(), model = try make(http)
+        var row = try XCTUnwrap(history("7")["progress"]?.array?.first?.object)
+        let season = "https://miruro.cx/watch/first-season/fixture-title"
+        row["watch_url"] = .string(season + "?ep=7")
+        row["completed"] = .bool(true)
+        let rows: JSONObject = ["progress": .array([.object(row)])]
+        let next: JSONObject = ["key": .string("miruro:21"),"title": .string("Fixture title"),
+            "url": .string(season + "?ep=8"),"episode": .string("8"),"checkpoint_episode": .string("7"),
+            "next_episode": .string("8"),"next_url": .string(season.replacingOccurrences(of: "//miruro",with: "//www.miruro") + "?ep=8"),
+            "continuing": .bool(true)]
+        model.dashboard.receiveFixture(["type": .string("library"),"complete": .bool(true),"cards": .array([.object(next)])])
+        http.respond = { request in
+            if self.isHead(request) {
+                XCTAssertEqual(URLComponents(url: try XCTUnwrap(request.url),resolvingAgainstBaseURL: false)?.query,"site=miruro&anime_id=21&episode=8")
+                return try self.reply(self.head(episode: "7"))
+            }
+            return try self.reply(rows)
+        }
+        let loaded = await model.sync.refreshHistory()
+        XCTAssertTrue(loaded)
+        let item = try XCTUnwrap(model.homeContinueWatching.first)
+        XCTAssertEqual(item.episode,"8")
+        XCTAssertEqual(item.checkpoint.episode,"7")
+        await model.continueWatching(item)
+        XCTAssertEqual(model.route.url?.absoluteString,season + "?ep=8")
+        XCTAssertNil(model.player)
+        XCTAssertTrue(http.requests.allSatisfy { $0.httpMethod == "GET" })
+
+        let canonical = try XCTUnwrap(URL(string: season + "?ep=8&audio=sub"))
+        model.provider.receiveFixture(["type": .string("route"),"url": .string(canonical.absoluteString)])
+        model.provider.receiveFixture(["type": .string("metadata"),"metadata": .object(
+            AnimeMetadata(animeID: "22",episode: "8",title: "Different anime",watchURL: canonical).json)])
+        model.provider.receiveFixture(["type": .string("source"),"url": .string("https://cdn.example/fixture.mp4"),"confirmed": .bool(true)])
+        let readsBeforePlay = http.requests.count
+        await model.playHere()
+        XCTAssertEqual(model.message,"Miruro opened a different episode. Choose the episode again.")
+        XCTAssertEqual(http.requests.count,readsBeforePlay)
+        XCTAssertNil(model.player)
+    }
+
+    func testContinueRetriesTransientEpisodeReadWithTheNewSeriesCheckpoint() async throws {
+        let http = AppModelHTTP()
+        var recovered = 0, lists = 0, heads = 0
+        let model = try make(http,recoverConnection: { recovered += 1 })
+        model.navigate("Anime Sync")
+        http.respond = { request in
+            if self.isHead(request) {
+                heads += 1
+                if heads == 1 { throw URLError(.networkConnectionLost) }
+                return try self.reply(self.head(episode: "9"))
+            }
+            lists += 1
+            return try self.reply(self.history(lists == 1 ? "8" : "9"))
+        }
+        await model.openLibraryCard(try card())
+        XCTAssertEqual(recovered,1)
+        XCTAssertEqual(lists,2)
+        XCTAssertEqual(heads,2)
+        XCTAssertEqual(model.route.url?.fragment,"anime-sync-id=21&anime-sync-ep=9")
+        XCTAssertNil(model.message)
         XCTAssertTrue(http.requests.allSatisfy { $0.httpMethod == "GET" })
     }
 

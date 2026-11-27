@@ -38,9 +38,30 @@ struct HistoryEntry: Equatable, Identifiable {
     }
 }
 struct HomeHistorySnapshot: Equatable {
-    let continuing: [HistoryEntry]
-    let recent: [HistoryEntry]
-    static let empty = HomeHistorySnapshot(continuing: [], recent: [])
+    let latest: [HistoryEntry]
+    var continuing: [HistoryEntry] { Array(latest.lazy.filter { $0.resumePosition > 0 }.prefix(24)) }
+    var recent: [HistoryEntry] { Array(latest.prefix(10)) }
+    static let empty = HomeHistorySnapshot(latest: [])
+
+    func continueWatching(library: [SyncLibraryCard], watched: Set<EpisodeProgressKey>) -> [ContinueWatchingItem] {
+        let libraryByAnime: [String: SyncLibraryCard] = Dictionary(library.lazy.filter(\.continuing).compactMap { card in
+            card.miruroAnimeID.map { ($0, card) }
+        }, uniquingKeysWith: { first, _ in first })
+        return Array(latest.lazy.compactMap { checkpoint -> ContinueWatchingItem? in
+            if checkpoint.resumePosition > 0 { return ContinueWatchingItem(checkpoint: checkpoint) }
+            guard let card = libraryByAnime[checkpoint.animeID], let next = card.nextAfter(checkpoint),
+                  let key = EpisodeProgressKey(site: checkpoint.site,animeID: checkpoint.animeID,episode: next),
+                  !watched.contains(key) else { return nil }
+            return ContinueWatchingItem(checkpoint: checkpoint,next: card,nextEpisode: next)
+        }.prefix(24))
+    }
+}
+struct ContinueWatchingItem: Identifiable {
+    let checkpoint: HistoryEntry
+    var next: SyncLibraryCard? = nil
+    var nextEpisode: String? = nil
+    var episode: String { nextEpisode ?? checkpoint.episode }
+    var id: String { "\(checkpoint.animeID):\(episode)" }
 }
 struct EpisodeProgressKey: Hashable {
     let site: String
@@ -97,7 +118,6 @@ enum HomeHistory {
         }
     }
     static func presentation(_ latest: [HistoryEntry]) -> HomeHistorySnapshot {
-        HomeHistorySnapshot(continuing: Array(latest.lazy.filter { $0.resumePosition > 0 }.prefix(24)),
-                            recent: Array(latest.prefix(10)))
+        HomeHistorySnapshot(latest: latest)
     }
 }

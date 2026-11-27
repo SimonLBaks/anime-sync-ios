@@ -255,6 +255,13 @@ struct TakeoverRequest: Identifiable {
     func continueWatching(_ entry: HistoryEntry) async {
         await continueWatching(animeID: entry.animeID)
     }
+    var homeContinueWatching: [ContinueWatchingItem] {
+        let cards = sync.isSignedIn && dashboard.authenticated && dashboard.currentOrigin == sync.baseURL ? dashboard.libraryCards : []
+        return sync.history.continueWatching(library: cards,watched: sync.watchedEpisodes)
+    }
+    func continueWatching(_ item: ContinueWatchingItem) async {
+        await continueWatching(animeID: item.checkpoint.animeID,card: item.next)
+    }
     func openLibraryCard(_ card: SyncLibraryCard) async {
         if card.hasNew {
             guard let url = card.newEpisodeURL else { message = "Refresh this library entry before opening its episode."; return }
@@ -265,13 +272,10 @@ struct TakeoverRequest: Identifiable {
             guard let url = libraryWatchURL(card) else { message = "Refresh this library entry before opening its episode."; return }
             open(url); return
         }
-        let parts = card.id.split(separator: ":",omittingEmptySubsequences: false)
-        guard parts.count == 2, parts[0] == "miruro",
-              AppWebPolicy.identity(animeID: String(parts[1]),episode: "1"),
-              let id = Int64(parts[1]) else {
+        guard let id = card.miruroAnimeID else {
             message = "Refresh your library before continuing this anime."; return
         }
-        await continueWatching(animeID: String(id),card: card)
+        await continueWatching(animeID: id,card: card)
     }
     private func libraryWatchURL(_ card: SyncLibraryCard) -> URL? {
         guard ProviderPolicy.isLegacyNativeHistoryURL(card.url) else { return card.url }
@@ -291,42 +295,80 @@ struct TakeoverRequest: Identifiable {
         func selectionIsCurrent() -> Bool {
             active && epoch == resolvingEpoch && route == selectedRoute && account == sync.accountGeneration && !Task.isCancelled
         }
-        do {
+        func readSelection() async throws -> (HistoryEntry, ResumeSnapshot) {
             let fresh = try await sync.freshCheckpoint(animeID: animeID)
-            guard selectionIsCurrent() else { return }
+            guard selectionIsCurrent() else { throw CancellationError() }
             guard let fresh, card != nil || fresh.resumePosition > 0 else {
-                message = "There’s no current episode to resume for this title."; return
+                throw CoreError.message("There’s no current episode to resume for this title.")
             }
             var target = fresh
             if fresh.completed {
                 guard let next = card?.nextAfter(fresh), !sync.isEpisodeWatched(animeID: animeID,episode: next) else {
-                    message = "The saved episode is complete. Choose an episode from Miruro."; return
+                    throw CoreError.message("The saved episode is complete. Choose an episode from Miruro.")
                 }
                 target.episode = next
-                target.watchURL = nil
+                target.watchURL = nextWatchURL(card?.nextURL,checkpoint: fresh,episode: next)
             }
             // Capture ownership before source discovery, without promoting a
             // cached checkpoint into an explicit seek. Native begin selects the
             // position and rejects this fence if another device advances it.
             let source = try await sync.resume(metadata: target.metadata,continueFrom: fresh.episode)
-            guard selectionIsCurrent() else { return }
-            let approvedWatch = target.watchURL.flatMap { url -> URL? in
-                guard AppWebPolicy.isProvider(url), !ProviderPolicy.isLegacyNativeHistoryURL(url),
-                      let parts = URLComponents(url: url,resolvingAgainstBaseURL: false),
-                      let episodes = parts.queryItems?.filter({ $0.name == "ep" }),
-                      episodes.count == 1, episodes[0].value == target.episode else { return nil }
-                var clean = parts; clean.fragment = nil
-                return clean.url
+            return (target, source)
+        }
+        do {
+            let selection: (HistoryEntry, ResumeSnapshot)
+            do { selection = try await readSelection() }
+            catch where Self.isTransientContinueRead(error) {
+                guard selectionIsCurrent() else { return }
+                try? await restoreConnection()
+                guard selectionIsCurrent() else { return }
+                // Start with a new series checkpoint. Another device can move it
+                // while the episode-specific progress request is reconnecting.
+                selection = try await readSelection()
             }
+            guard selectionIsCurrent() else { return }
+            let (target, source) = selection
+            let approvedWatch = currentWatchURL(target.watchURL,episode: target.episode)
             message = nil
             open(approvedWatch ?? target.resolverURL)
             if let number = Double(target.episode) { pendingNextIdentity = (target.animeID,number) }
             pendingSourceGeneration = source.generation
         } catch CoreError.conflict(let detail) {
             if selectionIsCurrent() { message = detail }
+        } catch CoreError.message(let detail) {
+            if selectionIsCurrent() { message = detail }
+        } catch is CancellationError {
         } catch {
             if selectionIsCurrent() { message = "Could not read current progress from Anime Sync. Check your connection and try again." }
         }
+    }
+    private static func isTransientContinueRead(_ error: Error) -> Bool {
+        if let url = error as? URLError {
+            return [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
+                    .cannotFindHost, .dnsLookupFailed].contains(url.code)
+        }
+        if let core = error as? CoreError, case .http(let status) = core { return [408, 502, 503, 504].contains(status) }
+        return false
+    }
+    private func nextWatchURL(_ advertised: URL?,checkpoint: HistoryEntry,episode: String) -> URL? {
+        guard let prior = currentWatchURL(checkpoint.watchURL,episode: checkpoint.episode),
+              let advertised, let normalized = ProviderPolicy.documentURL(advertised,native: true),
+              let next = currentWatchURL(normalized,episode: episode),
+              AppWebPolicy.origin(next) == AppWebPolicy.origin(prior),
+              next.pathComponents == prior.pathComponents,
+              var clean = URLComponents(url: next,resolvingAgainstBaseURL: false) else { return nil }
+        // The next link must keep the same verified season route as the saved episode.
+        clean.queryItems = [URLQueryItem(name: "ep",value: episode)]
+        return clean.url
+    }
+    private func currentWatchURL(_ url: URL?,episode: String) -> URL? {
+        guard let url, AppWebPolicy.isProvider(url), !ProviderPolicy.isLegacyNativeHistoryURL(url),
+              url.path.range(of: "^/watch/[^/]+/[^/]+/?\\z",options: .regularExpression) != nil,
+              var parts = URLComponents(url: url,resolvingAgainstBaseURL: false),
+              let episodes = parts.queryItems?.filter({ $0.name == "ep" }),
+              episodes.count == 1, episodes[0].value == episode else { return nil }
+        parts.fragment = nil
+        return parts.url
     }
     func playHere() async {
         guard let metadata = provider.metadata else { message = "Miruro is still finding this episode. Try again shortly."; return }
@@ -643,7 +685,13 @@ struct TakeoverRequest: Identifiable {
             if browserMetadata == metadata && (browserStarting || browserReady) { return }
             browserStartTask?.cancel(); browserStartTask = Task { [weak self] in await self?.browser(event) }
         case .routeChanged(let url):
+            // Miruro can add its default audio parameter after opening the
+            // same watch page. Keep the saved identity and generation across that reload.
+            let keepsCheckpoint = !route.website && route.section == "Episode" && sameWatchEpisode(provider.currentURL,url)
+            let identity = keepsCheckpoint ? pendingNextIdentity : nil
+            let generation = keepsCheckpoint ? pendingSourceGeneration : nil
             clearSelection(); clearBrowser()
+            pendingNextIdentity = identity; pendingSourceGeneration = generation
             if route.website || route.section == "Episode" { route.url = url }
         case .resumeFailed(let revision):
             guard route.website, revision == nil || revision == browserEpoch else { return }
@@ -651,6 +699,17 @@ struct TakeoverRequest: Identifiable {
             message = "The website player could not resume. Press Play to try again."
         default: Task { [weak self] in await self?.browser(event) }
         }
+    }
+    private func sameWatchEpisode(_ first: URL,_ second: URL) -> Bool {
+        guard AppWebPolicy.origin(first) == AppWebPolicy.origin(second), first.path == second.path,
+              first.path.hasPrefix("/watch/") else { return false }
+        func episode(_ url: URL) -> String? {
+            guard let matches = URLComponents(url: url,resolvingAgainstBaseURL: false)?.queryItems?.filter({ $0.name == "ep" }),
+                  matches.count == 1 else { return nil }
+            return matches[0].value
+        }
+        guard let before = episode(first) else { return false }
+        return before == episode(second)
     }
     private func browser(_ event: BrowserPlaybackEvent, confirmedTakeover: PlaybackTakeover? = nil) async {
         switch event {

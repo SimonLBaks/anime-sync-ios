@@ -42,7 +42,7 @@ struct AppRoot: View {
             .coordinateSpace(name: "page")
             .onPreferenceChange(SwipeExclusions.self) { exclusions = $0 }
             .simultaneousGesture(DragGesture(minimumDistance: 24,coordinateSpace: .named("page")).onEnded { value in
-                backSwipe(value,pageWidth: geometry.size.width,windowOrigin: geometry.frame(in: .global).origin)
+                backSwipe(value,windowOrigin: geometry.frame(in: .global).origin)
             })
         }
         .sheet(isPresented: Binding(get: { model.tvPanel && model.player == nil },set: { model.tvPanel = $0 }),onDismiss: model.closeTVPanel) { TVPanel(model: model) }
@@ -92,14 +92,14 @@ struct AppRoot: View {
             else { Color.clear.allowsHitTesting(false) }
         }
     }
-    private func backSwipe(_ value: DragGesture.Value,pageWidth: CGFloat,windowOrigin: CGPoint) {
-        let leftwardDistance = -value.translation.width
-        let startsAtRightEdge = value.startLocation.x >= pageWidth - 20
-        guard leftwardDistance > 96, leftwardDistance > abs(value.translation.height) * 2,
-              startsAtRightEdge || !exclusions.contains(where: { $0.contains(value.startLocation) }) else { return }
+    private func backSwipe(_ value: DragGesture.Value,windowOrigin: CGPoint) {
+        let rightwardDistance = value.translation.width
+        let startsAtLeftEdge = value.startLocation.x <= 20
+        guard rightwardDistance > 96, rightwardDistance > abs(value.translation.height) * 2,
+              startsAtLeftEdge || !exclusions.contains(where: { $0.contains(value.startLocation) }) else { return }
         let expectedRoute = model.route, expectedSignIn = model.signingIn
         Task { @MainActor in
-            if !startsAtRightEdge && !model.drawer {
+            if !startsAtLeftEdge && !model.drawer {
                 let windowPoint = CGPoint(x: windowOrigin.x + value.startLocation.x,y: windowOrigin.y + value.startLocation.y)
                 if showDashboard {
                     let view = model.dashboard.webView
@@ -249,6 +249,7 @@ struct CatalogueScreen: View {
     var body: some View {
         GeometryReader { viewport in
         let availableEpisodes = newEpisodes
+        let continuing = model.route == .home ? model.homeContinueWatching : []
         ScrollView {
             VStack(alignment: .leading,spacing: 24) {
                 if model.route.section == "Search" {
@@ -258,9 +259,14 @@ struct CatalogueScreen: View {
                     }.padding(.horizontal,16).padding(.top,12)
                 }
                 if model.route.section == "Home", let hero = model.provider.hero { HeroView(hero: hero,viewportWidth: viewport.size.width) { if let url = hero.url { model.open(url) } } }
-                if model.route.section == "Home", !model.sync.history.continuing.isEmpty {
+                if !continuing.isEmpty {
                     PosterRow(title: "Continue Watching",identifier: "row.continue",viewportWidth: viewport.size.width) { width in
-                        ForEach(model.sync.history.continuing) { card in Poster(title: card.title,url: model.fixture ? nil : card.posterURL,badge: "Episode " + card.episode,width: width,identifier: card.id) { Task { await model.continueWatching(card) } } }
+                        ForEach(continuing) { item in
+                            Poster(title: item.checkpoint.title,url: model.fixture ? nil : item.checkpoint.posterURL,
+                                   badge: "Episode " + item.episode,width: width,identifier: item.id) {
+                                Task { await model.continueWatching(item) }
+                            }
+                        }
                     }
                 }
                 if !availableEpisodes.isEmpty {
@@ -276,7 +282,7 @@ struct CatalogueScreen: View {
                 if model.route.section != "Search" || model.showingFullSearchResults {
                     if model.provider.loading { ProgressView("Loading Miruro…").frame(maxWidth: .infinity).padding(30) }
                     if let error = model.provider.error { empty(error,button: "Try again") { Task { await model.retryConnection() } } }
-                    else if !model.provider.loading && groups.isEmpty && model.provider.hero == nil && availableEpisodes.isEmpty && !(model.route.section == "Home" && !model.sync.history.continuing.isEmpty) {
+                    else if !model.provider.loading && groups.isEmpty && model.provider.hero == nil && availableEpisodes.isEmpty && continuing.isEmpty {
                         empty(model.provider.emptyMessage,button: "Open website") { model.website() }.accessibilityIdentifier("search.empty")
                     }
                 }

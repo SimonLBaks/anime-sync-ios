@@ -1200,8 +1200,7 @@ struct NativePlayerController: UIViewControllerRepresentable {
             return Self.isBackSwipe(pan.velocity(in: pan.view), minimum: 0, horizontalRatio: 1.5)
         }
         static func isBackSwipe(_ movement: CGPoint, minimum: CGFloat, horizontalRatio: CGFloat) -> Bool {
-            let leftwardDistance = -movement.x
-            return leftwardDistance > minimum && leftwardDistance > abs(movement.y) * horizontalRatio
+            movement.x > minimum && movement.x > abs(movement.y) * horizontalRatio
         }
         static func acceptsVideoTouch(_ original: UIView?) -> Bool { var current = original; while let v = current { if v is UIControl || v is UIScrollView || String(describing: type(of: v)).localizedCaseInsensitiveContains("scrub") { return false }; current = v.superview }; return true }
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,shouldReceive touch: UITouch) -> Bool { Self.acceptsVideoTouch(touch.view) }
