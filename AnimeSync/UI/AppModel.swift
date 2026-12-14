@@ -295,7 +295,7 @@ struct TakeoverRequest: Identifiable {
         func selectionIsCurrent() -> Bool {
             active && epoch == resolvingEpoch && route == selectedRoute && account == sync.accountGeneration && !Task.isCancelled
         }
-        func readSelection() async throws -> (HistoryEntry, ResumeSnapshot) {
+        func readSelection(confirmingInactive previous: SyncService.InactiveSession? = nil) async throws -> (HistoryEntry, ResumeSnapshot) {
             let fresh = try await sync.freshCheckpoint(animeID: animeID)
             guard selectionIsCurrent() else { throw CancellationError() }
             guard let fresh, card != nil || fresh.resumePosition > 0 else {
@@ -312,19 +312,30 @@ struct TakeoverRequest: Identifiable {
             // Capture ownership before source discovery, without promoting a
             // cached checkpoint into an explicit seek. Native begin selects the
             // position and rejects this fence if another device advances it.
-            let source = try await sync.resume(metadata: target.metadata,continueFrom: fresh.episode)
+            let source = try await sync.resume(metadata: target.metadata,continueFrom: fresh.episode,
+                                               confirmingInactive: previous)
             return (target, source)
+        }
+        func resolveSelection() async throws -> (HistoryEntry, ResumeSnapshot) {
+            do { return try await readSelection() }
+            catch let inactive as SyncService.InactiveSession {
+                // A different device could have saved and paused between the two
+                // reads. Refresh once and use the latest saved episode only if
+                // ownership now matches it or the same session is still inactive.
+                guard selectionIsCurrent() else { throw CancellationError() }
+                return try await readSelection(confirmingInactive: inactive)
+            }
         }
         do {
             let selection: (HistoryEntry, ResumeSnapshot)
-            do { selection = try await readSelection() }
+            do { selection = try await resolveSelection() }
             catch where Self.isTransientContinueRead(error) {
                 guard selectionIsCurrent() else { return }
                 try? await restoreConnection()
                 guard selectionIsCurrent() else { return }
                 // Start with a new series checkpoint. Another device can move it
                 // while the episode-specific progress request is reconnecting.
-                selection = try await readSelection()
+                selection = try await resolveSelection()
             }
             guard selectionIsCurrent() else { return }
             let (target, source) = selection

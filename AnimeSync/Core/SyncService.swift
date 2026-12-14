@@ -191,16 +191,31 @@ import Combine
         let position = saved.map { AppWebPolicy.resume(position: $0["current_time"]?.double ?? 0, duration: $0["duration"]?.double ?? 0, completed: $0["completed"]?.bool ?? false) } ?? 0
         return (response, ResumeSnapshot(position: position, generation: generation, sessionID: sync["session_id"]?.string))
     }
-    func resume(metadata: AnimeMetadata, continueFrom checkpointEpisode: String? = nil) async throws -> ResumeSnapshot {
+    // A player can claim an episode, then close without saving a single sample.
+    // Its generation still protects writes, but it isn't a saved checkpoint.
+    struct InactiveSession: Error, Equatable {
+        let generation: Int64
+        let sessionID: String
+        let episode: String
+    }
+
+    func resume(metadata: AnimeMetadata, continueFrom checkpointEpisode: String? = nil,
+                confirmingInactive previous: InactiveSession? = nil) async throws -> ResumeSnapshot {
         guard metadata.isValid else { throw CoreError.invalidMetadata }; guard !token.isEmpty else { return ResumeSnapshot(position: 0, generation: 0, sessionID: nil) }
         let epoch = accountEpoch
         do { return try await queue.run { [self] in
             let (response, snapshot) = try await head(metadata, epoch: epoch)
-            if let checkpointEpisode, let active = response["sync"]?.object?["episode"]?.string,
-               !(snapshot.sessionID ?? "").isEmpty, !active.isEmpty {
-                guard AppWebPolicy.identity(animeID: metadata.animeID,episode: active),
-                      Double(active) == Double(metadata.episode) || Double(active) == Double(checkpointEpisode) else {
-                    throw CoreError.conflict("Playback moved to another episode. Try Continue again.")
+            let moved = CoreError.conflict("Playback moved to another episode. Try Continue again.")
+            if previous != nil, (snapshot.sessionID ?? "").isEmpty { throw moved }
+            if let checkpointEpisode, let sync = response["sync"]?.object,
+               let sessionID = snapshot.sessionID, !sessionID.isEmpty {
+                guard let claimed = sync["episode"]?.string,
+                      AppWebPolicy.identity(animeID: metadata.animeID,episode: claimed) else { throw moved }
+                if Double(claimed) != Double(metadata.episode) && Double(claimed) != Double(checkpointEpisode) {
+                    guard sync["presence_protocol"]?.integer == 1, sync["active"]?.bool == false else { throw moved }
+                    let inactive = InactiveSession(generation: snapshot.generation,sessionID: sessionID,episode: claimed)
+                    guard let previous else { throw inactive }
+                    guard previous == inactive else { throw moved }
                 }
             }
             if let checkpointEpisode, checkpointEpisode != metadata.episode,

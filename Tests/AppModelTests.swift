@@ -48,6 +48,15 @@ import Foundation
         ["sync": .object(["generation": .integer(generation),"session_id": .string("fixture-pc-session"),"episode": .string(episode)]),
          "progress": .object(["current_time": .number(900),"duration": .number(1400),"completed": .bool(false)])]
     }
+    private func differentSession(_ generation: Int64 = 7, active: Bool = false, session: String = "fixture-pc-session") -> JSONObject {
+        var response = head(generation,episode: "9")
+        var sync = response["sync"]!.object!
+        sync["presence_protocol"] = .integer(1)
+        sync["active"] = .bool(active)
+        sync["session_id"] = .string(session)
+        response["sync"] = .object(sync)
+        return response
+    }
     private func isHead(_ request: URLRequest) -> Bool {
         URLComponents(url: request.url!,resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "anime_id" }) == true
     }
@@ -408,6 +417,86 @@ import Foundation
         await model.openLibraryCard(try card())
         XCTAssertEqual(model.route.section,"Anime Sync")
         XCTAssertEqual(model.message,"Playback moved to another episode. Try Continue again.")
+    }
+
+    func testHomeAndLibraryContinueAfterAnotherPlayerOpenedButNeverSavedTheNextEpisode() async throws {
+        for fromHome in [true,false] {
+            let http = AppModelHTTP(), model = try make(http)
+            http.respond = { request in
+                try self.reply(self.isHead(request) ? self.differentSession() : self.history())
+            }
+            if fromHome {
+                _ = await model.sync.refreshHistory()
+                let item = try XCTUnwrap(model.homeContinueWatching.first)
+                await model.continueWatching(item)
+            } else {
+                model.navigate("Anime Sync")
+                await model.openLibraryCard(try card())
+            }
+            XCTAssertEqual(model.route.section,"Episode")
+            XCTAssertEqual(model.route.url?.fragment,"anime-sync-id=21&anime-sync-ep=8")
+            XCTAssertEqual(model.sync.history.continuing.first?.resumePosition,900)
+            XCTAssertNil(model.player)
+            XCTAssertTrue(http.requests.allSatisfy { $0.httpMethod == "GET" })
+            XCTAssertEqual(http.requests.filter(isHead).count,2)
+            XCTAssertEqual(http.requests.filter { !self.isHead($0) }.count,fromHome ? 3 : 2)
+        }
+    }
+
+    func testContinueUsesNewSaveIfItArrivesDuringTheInactiveSessionRecheck() async throws {
+        let http = AppModelHTTP(), model = try make(http)
+        model.navigate("Anime Sync")
+        var reads = 0
+        http.respond = { request in
+            if self.isHead(request) { return try self.reply(self.differentSession()) }
+            reads += 1
+            return try self.reply(self.history(reads == 1 ? "8" : "9"))
+        }
+        await model.openLibraryCard(try card())
+        XCTAssertEqual(model.route.url?.fragment,"anime-sync-id=21&anime-sync-ep=9")
+        XCTAssertEqual(reads,2)
+        XCTAssertTrue(http.requests.allSatisfy { $0.httpMethod == "GET" })
+    }
+
+    func testContinueRejectsAnActiveOrChangingSessionDuringRecheck() async throws {
+        for scenario in ["active","became-active","changed-generation","changed-session","empty-session"] {
+            let http = AppModelHTTP(), model = try make(http)
+            model.navigate("Anime Sync")
+            var heads = 0
+            http.respond = { request in
+                guard self.isHead(request) else { return try self.reply(self.history()) }
+                heads += 1
+                let active = scenario == "active" || scenario == "became-active" && heads > 1
+                let changed = scenario == "changed-generation" && heads > 1
+                if heads > 1, scenario == "empty-session" { return try self.reply(self.differentSession(session: "")) }
+                if heads > 1, scenario == "changed-session" { return try self.reply(self.differentSession(session: "other")) }
+                return try self.reply(self.differentSession(changed ? 8 : 7,active: active))
+            }
+            await model.openLibraryCard(try card())
+            XCTAssertEqual(heads,scenario == "active" ? 1 : 2)
+            XCTAssertEqual(model.route.section,"Anime Sync")
+            XCTAssertEqual(model.message,"Playback moved to another episode. Try Continue again.")
+            XCTAssertTrue(http.requests.allSatisfy { $0.httpMethod == "GET" })
+        }
+    }
+
+    func testLeavingLibraryDuringInactiveRecheckCancelsContinue() async throws {
+        let http = AppModelHTTP(), model = try make(http), blocked = block("second history read")
+        model.navigate("Anime Sync")
+        var reads = 0
+        http.respond = { request in
+            if self.isHead(request) { return try self.reply(self.differentSession()) }
+            reads += 1
+            if reads == 2 { await blocked.wait() }
+            return try self.reply(self.history())
+        }
+        let selected = try card()
+        let old = Task { await model.openLibraryCard(selected) }; tasks.append(old)
+        await fulfillment(of: [blocked.reached],timeout: 3)
+        model.navigate("Search")
+        blocked.open(); await old.value
+        XCTAssertEqual(model.route.section,"Search")
+        XCTAssertEqual(http.requests.filter(isHead).count,1)
     }
 
     func testChangingPageWhileContinueOwnershipLoadsCannotOpenThePreviousSelection() async throws {
